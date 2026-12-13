@@ -90,3 +90,12 @@ def test_discontinued_rating_is_visible_through_the_api(api, db, html):
 def test_current_rating_says_so_on_the_model_page(api, loaded):
     s = api.get("/models/tata/nexon").json()["safety_ratings"][0]
     assert s["is_current"] is True and s["period_label"].endswith("Onwards")
+
+
+def test_xuv_3xo_rating_reaches_its_model_page_with_revision(api, db, html):
+    url = "https://www.bncap.in/vehicle/mahindra-xuv-3xo/"
+    run_ingestion(db, pages_of(FakeFetcher({url: html["mahindra-xuv-3xo"]}), [url]))
+    r = api.get("/models/mahindra/xuv-3xo").json()["safety_ratings"]
+    assert len(r) == 1 and r[0]["revision"] == 1 and r[0]["is_current"] is True
+    d = api.get("/safety/bncap/mahindra-xuv-3xo").json()
+    assert d["assessed_on_text"] == "October 2024" and d["revision_text"] == "Oct 2026"
