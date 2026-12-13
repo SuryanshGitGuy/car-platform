@@ -182,34 +182,41 @@ def run_ingestion(db: Session, pages, *, raw_dir: Path | None = None,
     """`pages` yields (source_url, get_html) pairs. One bad page never stops the run, but a run
     of consecutive failures aborts it (the site has probably changed, so stop writing)."""
     res, started, streak = IngestResult(), utcnow(), 0
-    for url, get_html in pages:
-        res.seen += 1
-        try:
-            html = get_html()
-            parsed = parse_vehicle_page(html, url)
-            status, mapped = upsert_rating(db, parsed, url)
-            db.commit()
-        except (ParseError, FetchError) as e:
-            db.rollback()
-            res.failed += 1
-            streak += 1
-            res.errors.append(f"{url}: {e}")
-            if streak >= max_consecutive_failures:
-                res.aborted = True
-                break
-            continue
-        streak = 0
-        setattr(res, status, getattr(res, status) + 1)
-        if not mapped:
-            res.unmapped += 1
-        if status != "unchanged":
-            _save_raw(raw_dir, parsed["external_id"], html, utcnow())
-    db.add(models.IngestionRun(
-        source=source, started_at=started, finished_at=utcnow(), seen=res.seen,
-        created=res.created, updated=res.updated, unchanged=res.unchanged,
-        failed=res.failed, unmapped=res.unmapped, aborted=res.aborted,
-        notes="\n".join(res.errors[:50]) or None))
-    db.commit()
+    try:
+        for url, get_html in pages:
+            res.seen += 1
+            try:
+                html = get_html()
+                parsed = parse_vehicle_page(html, url)
+                status, mapped = upsert_rating(db, parsed, url)
+                db.commit()
+            except (ParseError, FetchError) as e:
+                db.rollback()
+                res.failed += 1
+                streak += 1
+                res.errors.append(f"{url}: {e}")
+                if streak >= max_consecutive_failures:
+                    res.aborted = True
+                    break
+                continue
+            streak = 0
+            setattr(res, status, getattr(res, status) + 1)
+            if not mapped:
+                res.unmapped += 1
+            if status != "unchanged":
+                _save_raw(raw_dir, parsed["external_id"], html, utcnow())
+    except Exception as e:            # unexpected: leave a record, then let it surface
+        db.rollback()
+        res.aborted = True
+        res.errors.append(f"run crashed: {type(e).__name__}: {e}")
+        raise
+    finally:                          # every run is logged, including crashed ones
+        db.add(models.IngestionRun(
+            source=source, started_at=started, finished_at=utcnow(), seen=res.seen,
+            created=res.created, updated=res.updated, unchanged=res.unchanged,
+            failed=res.failed, unmapped=res.unmapped, aborted=res.aborted,
+            notes="\n".join(res.errors[:50]) or None))
+        db.commit()
     return res
 
 

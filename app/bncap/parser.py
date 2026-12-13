@@ -28,6 +28,32 @@ def _t(el) -> str:
     return _clean(el.get_text(" ", strip=True))
 
 
+_MONTH_ABBR = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+_MONTH_FULL = ["January", "February", "March", "April", "May", "June", "July", "August",
+               "September", "October", "November", "December"]
+_MONTH_PAT = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|"
+              r"Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)")
+# A date cell: "February 2025", "Nov 2025", "JULY 2025", "SEPT 2024 (Rev.1: Nov 2025)".
+_ASSESSED_RE = re.compile(rf"^({_MONTH_PAT})\.?\s+(\d{{4}})(?:\s*\(.*\))?$", re.I)
+# Revisions are written "Revision 2- Aug 2026", "Revision 01: Oct 2026", "Revision 2-June 2026".
+_REVISION_RE = re.compile(r"Revision\s*0*(\d+)\s*[-:]\s*([A-Za-z]+\.?\s*\d{4})", re.I)
+
+
+def _parse_assessed_cell(cell: str) -> str | None:
+    """A table cell that is a month and year (optionally followed by a revision note)
+    -> normalized "September 2024". Anything else (headings, notes) -> None."""
+    m = _ASSESSED_RE.match(cell.strip())
+    if not m:
+        return None
+    return f"{_MONTH_FULL[_MONTH_ABBR.index(m.group(1)[:3].lower())]} {m.group(2)}"
+
+
+def _parse_revision(text: str) -> tuple[int, str] | tuple[None, None]:
+    """Highest revision mentioned -> (2, "Aug 2026"), or (None, None)."""
+    found = [(int(n), _clean(d)) for n, d in _REVISION_RE.findall(text)]
+    return max(found) if found else (None, None)
+
+
 def _rows(table) -> list[list[str]]:
     out = []
     for tr in table.find_all("tr"):
@@ -175,12 +201,11 @@ def parse_vehicle_page(html: str, source_url: str | None = None) -> dict:
         warnings.append("no applicable-variant rows found")
 
     applic_text = " ".join(" ".join(" ".join(r) for r in rows) for rows in applic_tables)
-    # The assessment date is a table cell that is *only* "<Month> <Year>". (A looser search
-    # also hits "AIS-197 Version- September 2023" in the heading, which is not the date.)
-    assessed_on = next((c for rows in applic_tables for r in rows for c in r
-                        if re.fullmatch(rf"(?:{MONTHS})\s+\d{{4}}", c)), None)
-    rev = [(int(n), d) for n, d in re.findall(r"Revision\s*(\d+)\s*-\s*([A-Za-z]+\.?\s+\d{4})", applic_text)]
-    revision, revision_text = max(rev) if rev else (None, None)
+    # The assessment date is a table cell that is a month and year (see _parse_assessed_cell).
+    # A looser text search would also hit "AIS-197 Version- September 2023" in the heading.
+    assessed_on = next((d for rows in applic_tables for r in rows for c in r
+                        if (d := _parse_assessed_cell(c))), None)
+    revision, revision_text = _parse_revision(applic_text)
     if assessed_on is None:
         warnings.append("assessment date not found")
 

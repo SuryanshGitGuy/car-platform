@@ -209,3 +209,26 @@ def test_a_reset_page_is_counted_as_failed_and_the_run_continues(db, html):
     flaky = "https://www.bncap.in/vehicle/flaky/"
     res = run_ingestion(db, pages_of(f, [flaky, DZ]))
     assert (res.created, res.failed, res.aborted) == (1, 1, False)
+
+
+# ---- every run leaves a log row, even a crashed one ----
+
+def test_crashed_run_is_still_logged_and_the_error_surfaces(db, html):
+    def pages():
+        yield DZ, (lambda: html["dzire"])
+        raise RuntimeError("boom")
+    with pytest.raises(RuntimeError):
+        run_ingestion(db, pages())
+    run = db.scalars(select(models.IngestionRun)).one()
+    assert run.aborted and run.created == 1 and "boom" in run.notes
+    assert len(db.scalars(select(models.SafetyRating)).all()) == 1      # work before the crash is kept
+
+
+def test_discovery_failure_is_logged_too(db):
+    def pages():
+        raise FetchError("giving up on sitemap: [WinError 10054]")
+        yield
+    with pytest.raises(FetchError):
+        run_ingestion(db, pages())
+    run = db.scalars(select(models.IngestionRun)).one()
+    assert run.aborted and run.seen == 0 and "10054" in run.notes

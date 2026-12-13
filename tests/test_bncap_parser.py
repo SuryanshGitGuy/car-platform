@@ -196,3 +196,50 @@ def test_baleno_variant_table_is_no_longer_dropped(html):
 def test_missing_assessment_date_is_flagged_not_silent(html):
     broken = html["maruti-baleno-gasoline-6-airbags"].replace("April 2024", "TBD")
     assert "assessment date not found" in parse_vehicle_page(broken)["parse_warnings"]
+
+
+# ---------------- date and revision formats seen on the live site ----------------
+# Every string below was printed from a real bncap.in page by the diagnostic script.
+
+@pytest.mark.parametrize("cell, expected", [
+    ("February 2025", "February 2025"),                       # Dzire
+    ("August 2024", "August 2024"),                           # Nexon
+    ("Nov 2025", "November 2025"),                            # VinFast VF6 / VF7
+    ("Oct 2024", "October 2024"),                             # XUV 3XO
+    ("Dec 2025", "December 2025"),                            # Punch
+    ("JULY 2025", "July 2025"),                               # Invicto (upper case)
+    ("SEPT 2024 (Rev.1: Nov 2025)", "September 2024"),        # Curvv EV ("Sept" + note)
+    ("February 2026 (Rev.2: July 2026)", "February 2026"),    # Sierra
+    ("August 2025 (Rev. 2: June 2026)", "August 2025"),       # Altroz
+    ("March 2026 (Rev. 2: March 2026)", "March 2026"),        # Curvv EV
+])
+def test_assessment_date_cells_in_every_observed_format(cell, expected):
+    from app.bncap.parser import _parse_assessed_cell
+    assert _parse_assessed_cell(cell) == expected
+
+
+@pytest.mark.parametrize("cell", [
+    "TBD", "", "Month & Year of Assessment", "Yes", "SMT LR ACFC", "2025",
+    "The variants to which the model’s rating applies. (As per the provision of AIS-197 "
+    "Version- September 2023 Cl. 8.0)",
+    "*Revision 1: Nov 2025: List of additional variants to which the Ratings are extended.",
+    "List of additional variants to which the Ratings are extended (October 2026)",
+])
+def test_headings_and_notes_are_never_mistaken_for_the_assessment_date(cell):
+    from app.bncap.parser import _parse_assessed_cell
+    assert _parse_assessed_cell(cell) is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("(Revision 2- Aug 2026)", (2, "Aug 2026")),              # Nexon
+    ("(Revision 01: Oct 2026)", (1, "Oct 2026")),             # XUV 3XO
+    ("(Revision 02: July 2026)", (2, "July 2026")),           # Sierra
+    ("(Revision 2-June 2026)", (2, "June 2026")),             # Altroz
+    ("(Revision 03: June 2026)", (3, "June 2026")),           # Curvv EV
+    ("(Revision 1- February 2026)", (1, "February 2026")),    # Punch
+    ("(Revision 2-June 2026) *Revision 1: Nov 2025: List of additional", (2, "June 2026")),
+    ("no revisions here", (None, None)),
+])
+def test_revision_formats(text, expected):
+    from app.bncap.parser import _parse_revision
+    assert _parse_revision(text) == expected
