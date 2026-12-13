@@ -144,7 +144,8 @@ def test_baleno_six_airbag_adult4_child3_regression(html):
 
 
 VEHICLE_FIXTURES = ["dzire", "nexon", "citroen-c3-aircross-5-seater",
-                    "maruti-baleno-gasoline-6-airbags", "tata-punch-ev", "hyundai-tucson-gasoline"]
+                    "maruti-baleno-gasoline-6-airbags", "tata-punch-ev", "hyundai-tucson-gasoline",
+                    "mahindra-xuv-3xo", "tata-sierra"]
 
 
 def test_higher_score_never_gets_fewer_stars_across_all_fixtures(html):
@@ -243,3 +244,35 @@ def test_headings_and_notes_are_never_mistaken_for_the_assessment_date(cell):
 def test_revision_formats(text, expected):
     from app.bncap.parser import _parse_revision
     assert _parse_revision(text) == expected
+
+
+# ---------------- real pages that use the other date / revision styles ----------------
+
+def test_xuv_3xo_abbreviated_date_and_colon_revision(html):
+    """The page says 'Oct 2024' and '(Revision 01: Oct 2026)'. Before the date/revision fix this
+    page produced no assessment date and no revision."""
+    d = parse_vehicle_page(html["mahindra-xuv-3xo"])
+    assert d["external_id"] == "mahindra-xuv-3xo"
+    assert d["assessed_on_text"] == "October 2024"
+    assert (d["revision"], d["revision_text"]) == (1, "Oct 2026")
+    assert (d["adult_stars"], d["child_stars"]) == (5, 5)
+    assert (d["aop_score"], d["cop_score"]) == (29.36, 43.0)
+    assert d["is_current"] is True and d["parse_warnings"] == []
+
+
+def test_sierra_date_with_revision_note_and_two_digit_revision(html):
+    """The page says 'February 2026 (Rev.2: July 2026)' and '(Revision 02: July 2026)'."""
+    d = parse_vehicle_page(html["tata-sierra"])
+    assert d["external_id"] == "tata-sierra"
+    assert d["assessed_on_text"] == "February 2026"
+    assert (d["revision"], d["revision_text"]) == (2, "July 2026")
+    assert (d["adult_stars"], d["child_stars"]) == (5, 5)
+    assert (d["aop_score"], d["cop_score"]) == (31.14, 44.73)
+    assert d["parse_warnings"] == []
+
+
+def test_mapping_keys_match_the_ids_real_pages_report(html):
+    """A typo in mapping.py would silently leave a car with no rating. Check the slugs we have pages for."""
+    from app.bncap.mapping import BNCAP_TO_MODEL
+    for name in ("dzire", "nexon", "mahindra-xuv-3xo"):
+        assert parse_vehicle_page(html[name])["external_id"] in BNCAP_TO_MODEL
