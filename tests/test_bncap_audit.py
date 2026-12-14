@@ -256,3 +256,87 @@ def test_cli_expected_file_coverage(tmp_path):
     exp.write_text("# slugs or URLs\nhttps://www.bncap.in/vehicle/tata-nexon/\nkia-sorento\n")
     out = _run(["app.bncap.audit", "--expected-file", str(exp)], db)
     assert "[WARN] coverage" in out.stdout and "kia-sorento" in out.stdout
+
+
+# ---------------------------------------------------------------- live vs offline verification
+
+def _run_row(db, source, days_ago=0, **kw):
+    t = utcnow() - timedelta(days=days_ago)
+    db.add(models.IngestionRun(source=source, started_at=t, finished_at=t, seen=37, **kw))
+    db.commit()
+
+
+def test_yesterdays_situation_is_not_hidden_by_an_offline_reparse(loaded):
+    """Clean live run long ago, aborted live run yesterday, clean OFFLINE re-parse today."""
+    _run_row(loaded, "bncap-live", days_ago=50)
+    _run_row(loaded, "bncap-live", days_ago=1, failed=5, aborted=True, notes="kia-sorento: timed out")
+    _run_row(loaded, "bncap-offline", days_ago=0)
+    findings = run_audit(loaded)
+    live = sev(findings, "live_freshness")
+    assert live.severity == WARN and "never" not in live.message
+    assert any("aborted" in i for i in live.items) and any("timed out" in i for i in live.items)
+    assert sev(findings, "last_run").severity == OK          # the latest run (offline) was clean, as before
+
+
+def test_recent_clean_live_run_is_ok(loaded):
+    _run_row(loaded, "bncap-live", days_ago=3)
+    f = sev(run_audit(loaded), "live_freshness")
+    assert f.severity == OK and f.items == []
+
+
+def test_recent_clean_live_run_with_a_later_failed_attempt_is_ok_but_mentions_it(loaded):
+    _run_row(loaded, "bncap-live", days_ago=5)
+    _run_row(loaded, "bncap-live", days_ago=1, failed=5, aborted=True)
+    f = sev(run_audit(loaded), "live_freshness")
+    assert f.severity == OK and any("aborted" in i for i in f.items)
+
+
+def test_old_clean_live_run_warns_and_window_is_configurable(loaded):
+    _run_row(loaded, "bncap-live", days_ago=30)
+    assert sev(run_audit(loaded), "live_freshness").severity == WARN
+    assert sev(run_audit(loaded, live_days=60), "live_freshness").severity == OK
+
+
+def test_no_live_runs_at_all_warns(loaded):
+    _run_row(loaded, "bncap-offline", days_ago=0)
+    f = sev(run_audit(loaded), "live_freshness")
+    assert f.severity == WARN and "last clean: never" in f.message
+
+
+def test_unlabelled_legacy_runs_are_ignored_and_explained(db):
+    _run_row(db, "bncap", days_ago=1)                      # runs from before runs were labelled
+    f = sev(run_audit(db), "live_freshness")
+    assert f.severity == WARN and any("not labelled" in i for i in f.items)
+
+
+def test_cli_labels_runs_offline_and_live(db, html, monkeypatch, tmp_path):
+    """The label is what the freshness check relies on, so test both CLI modes."""
+    import app.db
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    models.Base.metadata.create_all(engine)
+    monkeypatch.setattr(app.db, "engine", engine)
+    monkeypatch.setattr(app.db, "SessionLocal", sessionmaker(bind=engine, autoflush=False))
+    monkeypatch.setenv("BNCAP_BOT_CONTACT", "me@example.com")
+
+    class FakeHttp:
+        def __init__(self, *a, **k): pass
+        def get(self, url):
+            if url.endswith("wp-sitemap.xml"):
+                return (FIXTURES / "sitemap_index_sample.xml").read_text()
+            if "wp-sitemap-posts-vehicle" in url:
+                return (FIXTURES / "sitemap_vehicle_sample.xml").read_text()
+            if url == DZ:
+                return html["dzire"]
+            raise ingest_module.FetchError(f"HTTP 404 for {url}")
+    monkeypatch.setattr(ingest_module, "HttpFetcher", FakeHttp)
+
+    monkeypatch.setattr(sys, "argv", ["x", "--live", "--limit", "1", "--raw-dir", str(tmp_path / "raw_live")])
+    ingest_module.main()
+    monkeypatch.setattr(sys, "argv", ["x", "--from-dir", str(FIXTURES), "--raw-dir", str(tmp_path / "raw")])
+    ingest_module.main()
+    with sessionmaker(bind=engine)() as s:
+        assert [r.source for r in s.scalars(select(models.IngestionRun).order_by(models.IngestionRun.id))] == \
+            ["bncap-live", "bncap-offline"]
