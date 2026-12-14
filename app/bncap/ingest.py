@@ -281,7 +281,8 @@ def main() -> None:
         else:
             pages = dir_pages(a.from_dir)
         try:
-            res = run_ingestion(db, pages, raw_dir=a.raw_dir)
+            res = run_ingestion(db, pages, raw_dir=a.raw_dir,
+                                source="bncap-live" if a.live else "bncap-offline")
         except FetchError as e:
             raise SystemExit(f"Stopped: {e}\nNothing is lost: pages already saved stay saved, and "
                              "re-running is safe. If the site keeps closing the connection, wait "
