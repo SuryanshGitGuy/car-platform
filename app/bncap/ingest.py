@@ -143,6 +143,15 @@ def _resolve_model_id(db: Session, external_id: str) -> int | None:
         .where(models.Brand.slug == target[0], models.CarModel.slug == target[1])).first()
 
 
+def _short(value) -> str | None:
+    """Printable form of a changed value for the change log (big JSON blocks are not copied)."""
+    if value is None:
+        return None
+    if isinstance(value, (list, dict)):
+        return "<changed>"
+    return str(value)[:200]
+
+
 def upsert_rating(db: Session, parsed: dict, source_url: str, now=None) -> tuple[str, bool]:
     """Returns (status, mapped) where status is created | updated | unchanged."""
     now = now or utcnow()
@@ -159,6 +168,11 @@ def upsert_rating(db: Session, parsed: dict, source_url: str, now=None) -> tuple
         status = "created"
     elif row.content_sha256 != digest:
         for k, v in parsed.items():
+            old = getattr(row, k)
+            if old != v:
+                db.add(models.RatingChange(external_id=parsed["external_id"], field=k,
+                                           old_value=_short(old), new_value=_short(v),
+                                           changed_at=now))
             setattr(row, k, v)
         row.model_id, row.source_url, row.content_sha256 = model_id, source_url, digest
         row.fetched_at = row.last_checked_at = now
