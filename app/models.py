@@ -137,3 +137,15 @@ class IngestionRun(Base):
     unmapped: Mapped[int] = mapped_column(Integer, default=0)
     aborted: Mapped[bool] = mapped_column(default=False)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class RatingChange(Base):
+    """One field of one rating that changed between ingestion runs. This is the history the
+    audit uses to spot, for example, a car that lost a star."""
+    __tablename__ = "rating_changes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    external_id: Mapped[str] = mapped_column(String(120))
+    field: Mapped[str] = mapped_column(String(60))
+    old_value: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    new_value: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    changed_at: Mapped[datetime] = mapped_column(DateTime)
