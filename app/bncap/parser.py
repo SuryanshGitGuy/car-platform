@@ -39,16 +39,20 @@ _ASSESSED_RE = re.compile(rf"^({_MONTH_PAT})\.?\s+(\d{{4}})(?:\s*\(.*\))?$", re.
 _REVISION_RE = re.compile(r"Revision\s*0*(\d+)\s*[-:]\s*([A-Za-z]+\.?\s*\d{4})", re.I)
 
 
-def _parse_assessed_cell(cell: str) -> str | None:
-    """A table cell that is a month and year (optionally followed by a revision note)
-    -> normalized "September 2024". Anything else (headings, notes) -> None."""
-    m = _ASSESSED_RE.match(cell.strip())
-    if not m:
-        return None
-    return f"{_MONTH_FULL[_MONTH_ABBR.index(m.group(1)[:3].lower())]} {m.group(2)}"
+def parse_month_year(text: str | None) -> tuple[int, int] | None:
+    """A month and year, optionally followed by a revision note: 'Aug 2026' or 'SEPT 2024 (Rev.1)'
+    -> (2026, 8). Anything else (headings, notes, empty) -> None."""
+    m = _ASSESSED_RE.match((text or "").strip())
+    return (int(m.group(2)), _MONTH_ABBR.index(m.group(1)[:3].lower()) + 1) if m else None
 
 
-def _parse_revision(text: str) -> tuple[int, str] | tuple[None, None]:
+def parse_assessed_cell(cell: str) -> str | None:
+    """A table cell that is a month and year -> normalized "September 2024", else None."""
+    ym = parse_month_year(cell)
+    return f"{_MONTH_FULL[ym[1] - 1]} {ym[0]}" if ym else None
+
+
+def parse_revision(text: str) -> tuple[int, str] | tuple[None, None]:
     """Highest revision mentioned -> (2, "Aug 2026"), or (None, None)."""
     found = [(int(n), _clean(d)) for n, d in _REVISION_RE.findall(text)]
     return max(found) if found else (None, None)
@@ -63,7 +67,17 @@ def _rows(table) -> list[list[str]]:
     return out
 
 
-def _slug_from_url(url: str | None) -> str | None:
+def _canonical(soup) -> str | None:
+    link = soup.find("link", rel="canonical")
+    return link.get("href") if link else None
+
+
+def canonical_url(html: str) -> str | None:
+    """A page's own canonical URL (its <link rel="canonical"> tag), or None."""
+    return _canonical(BeautifulSoup(html, "html.parser"))
+
+
+def slug_from_url(url: str | None) -> str | None:
     m = re.search(r"/vehicle/([^/?#]+)/?", url or "")
     return m.group(1) if m else None
 
@@ -83,8 +97,7 @@ def _pair_max(txt: str, label: str) -> tuple[float, float] | tuple[None, None]:
 def parse_vehicle_page(html: str, source_url: str | None = None) -> dict:
     soup = BeautifulSoup(html, "html.parser")
 
-    canonical = soup.find("link", rel="canonical")
-    slug = _slug_from_url((canonical.get("href") if canonical else None) or source_url)
+    slug = slug_from_url(_canonical(soup) or source_url)
     if not slug:
         raise ParseError("not a vehicle page: no /vehicle/<slug>/ canonical URL")
 
@@ -201,11 +214,11 @@ def parse_vehicle_page(html: str, source_url: str | None = None) -> dict:
         warnings.append("no applicable-variant rows found")
 
     applic_text = " ".join(" ".join(" ".join(r) for r in rows) for rows in applic_tables)
-    # The assessment date is a table cell that is a month and year (see _parse_assessed_cell).
+    # The assessment date is a table cell that is a month and year (see parse_assessed_cell).
     # A looser text search would also hit "AIS-197 Version- September 2023" in the heading.
     assessed_on = next((d for rows in applic_tables for r in rows for c in r
-                        if (d := _parse_assessed_cell(c))), None)
-    revision, revision_text = _parse_revision(applic_text)
+                        if (d := parse_assessed_cell(c))), None)
+    revision, revision_text = parse_revision(applic_text)
     if assessed_on is None:
         warnings.append("assessment date not found")
 

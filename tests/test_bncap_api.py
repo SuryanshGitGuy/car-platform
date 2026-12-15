@@ -1,10 +1,9 @@
 import pytest
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app import models
 from app.bncap.ingest import run_ingestion
-from tests.test_bncap_ingest import DZ, NX, FakeFetcher, pages_of
+from tests.helpers import DZ, NX, FakeFetcher, pages_of
 
 
 @pytest.fixture()

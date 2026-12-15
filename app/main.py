@@ -118,6 +118,6 @@ def add_variant(brand: str, model: str, body: schemas.VariantIn,
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(409, "variant already exists")
+        raise HTTPException(409, "variant already exists") from None
     db.refresh(v)
     return v

@@ -220,7 +220,7 @@ def test_source_url_provenance_validation(client):
 
 
 def test_last_verified_future_and_past_validation(client):
-    from datetime import datetime, timezone, timedelta
+    from datetime import timezone, timedelta
 
     valid_payload = {
         "name": "TimeTest",
