@@ -143,26 +143,45 @@ def check_staleness(rows, now: datetime, stale_days: int) -> Finding:
     return Finding("staleness", OK, f"every rating was re-checked in the last {stale_days} days")
 
 
-def check_live_freshness(db: Session, now: datetime, live_days: int) -> Finding:
-    """When did we last verify against the REAL site? Offline re-parses of saved pages do not count."""
-    runs = db.scalars(select(models.IngestionRun).where(models.IngestionRun.source == "bncap-live")
+LIVE_FULL, LIVE_INCREMENTAL, LIVE_PARTIAL = "bncap-live", "bncap-live-incremental", "bncap-live-partial"
+
+
+def check_live_freshness(db: Session, now: datetime, live_days: int, full_days: int = 45) -> Finding:
+    """When did we last verify against the REAL site? Offline re-parses never count, and a partial
+    run (--limit / --new-only) does not verify the site. An incremental run (--since) counts, but
+    it trusts the site's own modified dates, so a full refresh is still required now and then."""
+    runs = db.scalars(select(models.IngestionRun)
+                      .where(models.IngestionRun.source.in_([LIVE_FULL, LIVE_INCREMENTAL, LIVE_PARTIAL]))
                       .order_by(models.IngestionRun.id.desc())).all()
-    clean = next((r for r in runs if not r.aborted and r.failed == 0), None)
+
+    def clean(r):
+        return not r.aborted and r.failed == 0
+
+    fresh = next((r for r in runs if r.source in (LIVE_FULL, LIVE_INCREMENTAL) and clean(r)
+                  and r.started_at >= now - timedelta(days=live_days)), None)
+    full = next((r for r in runs if r.source == LIVE_FULL and clean(r)), None)
+    full_ok = full is not None and full.started_at >= now - timedelta(days=full_days)
     notes = []
-    if runs and runs[0] is not clean:
+    if runs and not clean(runs[0]):
         r = runs[0]
         why = "was aborted" if r.aborted else f"had {r.failed} failure(s)"
         notes.append(f"the most recent live attempt (run #{r.id}, {r.started_at:%Y-%m-%d}) {why}")
         notes += (r.notes or "").splitlines()[:2]
-    if clean is not None and clean.started_at >= now - timedelta(days=live_days):
-        return Finding("live_freshness", OK,
-                       f"last clean live run: {clean.started_at:%Y-%m-%d} (run #{clean.id})", notes)
-    last = f"{clean.started_at:%Y-%m-%d}" if clean else "never"
     if not runs and db.scalars(select(models.IngestionRun).where(models.IngestionRun.source == "bncap")).first():
         notes.append("older runs are not labelled live or offline, so they are ignored here")
+    last_full = f"{full.started_at:%Y-%m-%d}" if full else "never"
+    if fresh is not None and full_ok:
+        kind = "full" if fresh.source == LIVE_FULL else "incremental"
+        return Finding("live_freshness", OK, f"last clean live run: {fresh.started_at:%Y-%m-%d} "
+                       f"(run #{fresh.id}, {kind}); last full refresh: {last_full}", notes)
+    if fresh is not None:
+        return Finding("live_freshness", WARN,
+                       f"no full live refresh in the last {full_days} days (last: {last_full}). Incremental "
+                       "runs trust the site's modified dates, so run a full one now and then", notes)
+    last = next((f"{r.started_at:%Y-%m-%d}" for r in runs if r.source in (LIVE_FULL, LIVE_INCREMENTAL) and clean(r)), "never")
     return Finding("live_freshness", WARN,
                    f"no clean live run in the last {live_days} days (last clean: {last}). The data has not "
-                   "been verified against the site since; offline re-parses do not count", notes)
+                   "been verified against the site since; offline re-parses and partial runs do not count", notes)
 
 
 def check_last_run(db: Session) -> Finding:
@@ -221,13 +240,13 @@ def check_coverage(rows, expected: set[str] | None, note: str | None = None) -> 
 
 def run_audit(db: Session, *, now: datetime | None = None, expected: set[str] | None = None,
               coverage_note: str | None = None, stale_days: int = 14, change_days: int = 30,
-              live_days: int = 14) -> list[Finding]:
+              live_days: int = 14, full_days: int = 45) -> list[Finding]:
     now = now or utcnow()
     rows = db.scalars(select(models.SafetyRating).where(models.SafetyRating.agency == "BNCAP")
                       .order_by(models.SafetyRating.external_id)).all()
     return [
         check_staleness(rows, now, stale_days),
-        check_live_freshness(db, now, live_days),
+        check_live_freshness(db, now, live_days, full_days),
         check_stars_vs_scores(rows),
         check_revision_dates(rows, now),
         check_mapped_cars(db, rows),
@@ -279,6 +298,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--expected-file", help="text file of vehicle URLs or slugs to compare against")
     ap.add_argument("--stale-days", type=int, default=14)
     ap.add_argument("--change-days", type=int, default=30)
+    ap.add_argument("--full-days", type=int, default=45,
+                    help="warn if there was no FULL live refresh in this many days")
     ap.add_argument("--live-days", type=int, default=14,
                     help="warn if there was no clean live ingestion in this many days")
     a = ap.parse_args(argv)
@@ -300,7 +321,7 @@ def main(argv: list[str] | None = None) -> int:
     Base.metadata.create_all(engine)
     with SessionLocal() as db:
         findings = run_audit(db, expected=expected, coverage_note=note,
-                             stale_days=a.stale_days, change_days=a.change_days, live_days=a.live_days)
+                             stale_days=a.stale_days, change_days=a.change_days, live_days=a.live_days, full_days=a.full_days)
     print(json.dumps([asdict(f) for f in findings], indent=1) if a.json
           else format_report(findings, strict=a.strict))
     return exit_code(findings, a.strict)

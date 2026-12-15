@@ -338,4 +338,27 @@ def test_cli_labels_runs_offline_and_live(db, html, monkeypatch, tmp_path):
     ingest_module.main()
     with sessionmaker(bind=engine)() as s:
         assert [r.source for r in s.scalars(select(models.IngestionRun).order_by(models.IngestionRun.id))] == \
-            ["bncap-live", "bncap-offline"]
+            ["bncap-live-partial", "bncap-offline"]       # --limit 1 does not verify the whole site
+
+
+# ---------------------------------------------------------------- full vs incremental vs partial live runs
+
+def test_partial_runs_never_count_as_verification(loaded):
+    _run_row(loaded, "bncap-live-partial", days_ago=0)
+    f = sev(run_audit(loaded), "live_freshness")
+    assert f.severity == WARN and "partial runs do not count" in f.message
+
+
+def test_incremental_run_is_fresh_but_a_full_refresh_is_still_required(loaded):
+    _run_row(loaded, "bncap-live-incremental", days_ago=1)
+    f = sev(run_audit(loaded), "live_freshness")
+    assert f.severity == WARN and "no full live refresh" in f.message and "last: never" in f.message
+    _run_row(loaded, "bncap-live", days_ago=20)                  # a full refresh within 45 days
+    assert sev(run_audit(loaded), "live_freshness").severity == OK
+
+
+def test_full_refresh_window_is_configurable(loaded):
+    _run_row(loaded, "bncap-live", days_ago=30)
+    _run_row(loaded, "bncap-live-incremental", days_ago=1)
+    assert sev(run_audit(loaded), "live_freshness").severity == OK
+    assert sev(run_audit(loaded, full_days=20), "live_freshness").severity == WARN
