@@ -1,3 +1,4 @@
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -5,8 +6,8 @@ import pytest
 from sqlalchemy import select
 
 from app import models
-from app.bncap.ingest import (FetchError, HttpFetcher, discover, dir_pages,
-                              run_ingestion)
+from app.bncap.ingest import (FetchError, HttpFetcher, changed_since, dir_pages, discover,
+                              discover_with_dates, live_pages, run_ingestion)
 from tests.helpers import DZ, FIXTURES, NX, FakeFetcher, pages_of
 
 def test_ingest_creates_rows_and_maps_models(db, html):
@@ -215,3 +216,165 @@ def test_discovery_failure_is_logged_too(db):
         run_ingestion(db, pages())
     run = db.scalars(select(models.IngestionRun)).one()
     assert run.aborted and run.seen == 0 and "10054" in run.notes
+
+
+# ---------------- incremental runs: use the site's own "last modified" dates ----------------
+
+SITEMAP_INDEX = (FIXTURES / "sitemap_index_sample.xml").read_text()
+
+
+def sitemap(*entries):
+    body = "".join(f"<url><loc>{u}</loc><lastmod>{m}</lastmod></url>" for u, m in entries)
+    return f'<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{body}</urlset>'
+
+
+SITE = FakeFetcher({
+    "https://www.bncap.in/wp-sitemap.xml": SITEMAP_INDEX,
+    "https://www.bncap.in/wp-sitemap-posts-vehicle-1.xml": sitemap(
+        ("https://www.bncap.in/vehicle/kia-sorento/", "2026-12-09T08:33:23+00:00"),     # new to us
+        ("https://www.bncap.in/vehicle/tata-nexon/", "2026-11-06T08:25:27+00:00"),      # changed since Oct 25
+        ("https://www.bncap.in/vehicle/maruti-dzire-gasoline/", "2026-10-01T10:19:13+00:00"),  # unchanged
+        ("https://www.bncap.in/vehicle/tata-curvv/", "2026-09-21T07:42:18+00:00")),     # unchanged
+})
+def SLUGS(gen):
+    return [u.rsplit("/", 2)[-2] for u, _ in gen]
+
+
+def test_discover_with_dates_keeps_the_sites_modified_dates():
+    found = dict(discover_with_dates(SITE))
+    assert found["https://www.bncap.in/vehicle/tata-nexon/"] == "2026-11-06T08:25:27+00:00"
+    assert discover(SITE) == [u for u, _ in discover_with_dates(SITE)]
+
+
+@pytest.mark.parametrize("lastmod, expected", [
+    ("2026-11-06T08:25:27+00:00", True),     # after the cutoff
+    ("2026-10-25T00:00:00+00:00", True),     # exactly on the cutoff counts as changed
+    ("2026-10-24T23:59:59+00:00", False),    # one second before
+    ("2026-10-25T05:30:00+05:30", True),     # = 2026-10-25 00:00 UTC: timezones are honoured
+    ("2026-10-25T04:00:00+05:30", False),    # = 2026-10-24 22:30 UTC
+    ("2026-11-06T08:25:27Z", True),
+    ("2026-11-06", True),                    # a bare date
+    (None, True),                            # unknown: fetch it to be safe
+    ("garbage", True),
+])
+def test_changed_since(lastmod, expected):
+    from datetime import datetime
+    assert changed_since(lastmod, datetime(2026, 10, 25)) is expected
+
+
+def test_default_fetches_every_page_listed():
+    assert SLUGS(live_pages(SITE)) == ["kia-sorento", "tata-nexon", "maruti-dzire-gasoline", "tata-curvv"]
+
+
+def test_since_picks_new_pages_and_pages_changed_after_the_date():
+    from datetime import datetime
+    info, said = {}, []
+    got = SLUGS(live_pages(SITE, since=datetime(2026, 10, 25), known_slugs={"tata-nexon", "maruti-dzire-gasoline",
+                                                                          "tata-curvv"}, info=info, log=said.append))
+    assert got == ["kia-sorento", "tata-nexon"]
+    assert info == {"total": 2, "on_site": 4} and said == ["The site lists 4 pages; fetching 2."]
+
+
+def test_new_only_skips_everything_we_already_have():
+    got = SLUGS(live_pages(SITE, new_only=True, known_slugs={"tata-nexon", "maruti-dzire-gasoline", "tata-curvv"}))
+    assert got == ["kia-sorento"]
+
+
+def test_limit_applies_after_selection():
+    assert SLUGS(live_pages(SITE, limit=2)) == ["kia-sorento", "tata-nexon"]
+
+
+# ---------------- progress, time budget, interruption ----------------
+
+def test_progress_reports_every_page_with_its_outcome(db, html):
+    bad = "https://www.bncap.in/vehicle/broken/"
+    f = FakeFetcher({DZ: html["dzire"], NX: html["nexon"], bad: "<html>x</html>"})
+    seen = []
+    run_ingestion(db, pages_of(f, [DZ, bad, NX]), progress=lambda *a: seen.append(a))
+    assert [(n, u.rsplit("/", 2)[-2], outcome) for n, u, outcome, _, _ in seen] == \
+        [(1, "maruti-dzire-gasoline", "created"), (2, "broken", "failed"), (3, "tata-nexon", "created")]
+    assert all(isinstance(secs, float) for _, _, _, secs, _ in seen) and seen[1][4]      # failures carry the reason
+
+
+def test_time_budget_stops_the_run_cleanly_and_marks_it_aborted(db, html):
+    import time
+
+    def slow_dzire():
+        time.sleep(0.12)
+        return html["dzire"]
+    pages = [(DZ, slow_dzire), (NX, lambda: html["nexon"])]
+    res = run_ingestion(db, pages, time_budget=0.05)
+    assert (res.seen, res.created, res.aborted) == (1, 1, True)
+    assert "time budget" in res.errors[-1]
+    run = db.scalars(select(models.IngestionRun)).one()
+    assert run.aborted and "time budget" in run.notes
+    assert len(db.scalars(select(models.SafetyRating)).all()) == 1          # what finished is kept
+
+
+def test_ctrl_c_is_logged_as_aborted_not_as_a_clean_run(db, html):
+    def pages():
+        yield DZ, (lambda: html["dzire"])
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        run_ingestion(db, pages(), source="bncap-live")
+    run = db.scalars(select(models.IngestionRun)).one()
+    assert run.aborted and "interrupted" in run.notes and run.created == 1
+    from app.bncap.audit import run_audit
+    live = next(f for f in run_audit(db) if f.check == "live_freshness")
+    assert live.severity == "WARN"                  # an interrupted run must never count as verification
+
+
+def test_cli_incremental_run_end_to_end(db, html, monkeypatch, tmp_path, capsys):
+    """--since fetches only new/changed pages, prints progress, labels the run, and exits 0."""
+    import app.db
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.bncap import ingest as ing
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    models.Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, autoflush=False)
+    monkeypatch.setattr(app.db, "engine", engine)
+    monkeypatch.setattr(app.db, "SessionLocal", Session)
+    monkeypatch.setenv("BNCAP_BOT_CONTACT", "me@example.com")
+    with Session() as s:                                   # we already hold the Dzire (unchanged on the site)
+        run_ingestion(s, pages_of(FakeFetcher({DZ: html["dzire"]}), [DZ]))
+    served = FakeFetcher({**SITE.pages, NX: html["nexon"]})
+    monkeypatch.setattr(ing, "HttpFetcher", lambda *a, **k: served)
+
+    monkeypatch.setattr(sys, "argv", ["x", "--live", "--since", "2026-10-25", "--raw-dir", str(tmp_path / "raw")])
+    code = ing.main()
+    out = capsys.readouterr().out
+    assert "The site lists 4 pages; fetching 3." in out         # sorento (new), nexon (changed), curvv (not held)
+    assert "[2/3] created   tata-nexon" in out
+    assert "[1/3] failed    kia-sorento" in out                  # the fake site has no page for it
+    assert code == 0
+    assert "maruti-dzire-gasoline" not in out                   # held and unchanged on the site: never fetched
+    with Session() as s:
+        last = s.scalars(select(models.IngestionRun).order_by(models.IngestionRun.id.desc())).first()
+        assert last.source == "bncap-live-incremental"
+
+
+def test_cli_exit_code_is_1_when_the_run_aborts(db, monkeypatch, tmp_path, capsys):
+    """Six pages listed, none reachable: five failures in a row abort the run, and the command says so."""
+    import app.db
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.bncap import ingest as ing
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    models.Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, autoflush=False)
+    monkeypatch.setattr(app.db, "engine", engine)
+    monkeypatch.setattr(app.db, "SessionLocal", Session)
+    monkeypatch.setenv("BNCAP_BOT_CONTACT", "me@example.com")
+    pages = [(f"https://www.bncap.in/vehicle/gone-{i}/", "2026-12-01T00:00:00+00:00") for i in range(6)]
+    down = FakeFetcher({"https://www.bncap.in/wp-sitemap.xml": SITEMAP_INDEX,
+                        "https://www.bncap.in/wp-sitemap-posts-vehicle-1.xml": sitemap(*pages)})
+    monkeypatch.setattr(ing, "HttpFetcher", lambda *a, **k: down)
+    monkeypatch.setattr(sys, "argv", ["x", "--live", "--raw-dir", str(tmp_path / "raw")])
+    assert ing.main() == 1
+    out = capsys.readouterr().out
+    assert "[5/6] failed" in out and "[6/6]" not in out and "aborted=True" in out
+    with Session() as s:
+        assert s.scalars(select(models.IngestionRun)).one().aborted
