@@ -1,0 +1,9 @@
+# Lint rules enforced in CI. Kept deliberately small: real bugs and dead code, not style taste.
+#   F = pyflakes (unused imports/variables, redefined names, undefined names)
+#   B = flake8-bugbear (likely bugs)
+target-version = "py312"
+
+[lint]
+select = ["F", "B"]
+# B008: FastAPI's `Depends(...)` / `Query(...)` in argument defaults is the documented pattern.
+ignore = ["B008"]

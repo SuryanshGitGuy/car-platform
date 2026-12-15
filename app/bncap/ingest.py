@@ -21,8 +21,8 @@ from sqlalchemy.orm import Session
 from .. import models
 from ..timeutil import utcnow
 from .mapping import BNCAP_TO_MODEL
-from .parser import (ParseError, parse_sitemap_index, parse_vehicle_page,
-                     parse_vehicle_sitemap)
+from .parser import (ParseError, canonical_url, parse_sitemap_index, parse_vehicle_page,
+                     parse_vehicle_sitemap, slug_from_url)
 
 BASE_URL = "https://www.bncap.in"
 AGENCY = "BNCAP"
@@ -244,13 +244,10 @@ def dir_pages(path: Path):
     """Saved pages from a folder (offline/demo). The source URL is the page's own canonical
     URL on bncap.in; files that are not vehicle pages (e.g. the list page) are skipped.
     Note: timestamps will reflect when you ingested the file, not when it was saved."""
-    from bs4 import BeautifulSoup
-    from .parser import _slug_from_url
     for f in sorted(path.glob("*.html")):
         text = f.read_text(encoding="utf-8")
-        link = BeautifulSoup(text, "html.parser").find("link", rel="canonical")
-        url = link.get("href") if link else None
-        if _slug_from_url(url):
+        url = canonical_url(text)
+        if slug_from_url(url):
             yield url, (lambda t=text: t)
 
 
@@ -286,7 +283,7 @@ def main() -> None:
         except FetchError as e:
             raise SystemExit(f"Stopped: {e}\nNothing is lost: pages already saved stay saved, and "
                              "re-running is safe. If the site keeps closing the connection, wait "
-                             "a while and try again with a larger --delay.")
+                             "a while and try again with a larger --delay.") from None
     print(f"seen={res.seen} created={res.created} updated={res.updated} unchanged={res.unchanged} "
           f"failed={res.failed} unmapped={res.unmapped} aborted={res.aborted}")
     for e in res.errors:

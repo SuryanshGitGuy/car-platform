@@ -1,7 +1,7 @@
 import pytest
 from app.bncap.parser import (ParseError, parse_list_page, parse_sitemap_index,
                               parse_vehicle_page, parse_vehicle_sitemap)
-from tests.conftest import FIXTURES
+from tests.helpers import FIXTURES
 
 
 def test_dzire_headline_numbers(html):
@@ -215,8 +215,8 @@ def test_missing_assessment_date_is_flagged_not_silent(html):
     ("March 2026 (Rev. 2: March 2026)", "March 2026"),        # Curvv EV
 ])
 def test_assessment_date_cells_in_every_observed_format(cell, expected):
-    from app.bncap.parser import _parse_assessed_cell
-    assert _parse_assessed_cell(cell) == expected
+    from app.bncap.parser import parse_assessed_cell
+    assert parse_assessed_cell(cell) == expected
 
 
 @pytest.mark.parametrize("cell", [
@@ -227,8 +227,8 @@ def test_assessment_date_cells_in_every_observed_format(cell, expected):
     "List of additional variants to which the Ratings are extended (October 2026)",
 ])
 def test_headings_and_notes_are_never_mistaken_for_the_assessment_date(cell):
-    from app.bncap.parser import _parse_assessed_cell
-    assert _parse_assessed_cell(cell) is None
+    from app.bncap.parser import parse_assessed_cell
+    assert parse_assessed_cell(cell) is None
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -242,8 +242,8 @@ def test_headings_and_notes_are_never_mistaken_for_the_assessment_date(cell):
     ("no revisions here", (None, None)),
 ])
 def test_revision_formats(text, expected):
-    from app.bncap.parser import _parse_revision
-    assert _parse_revision(text) == expected
+    from app.bncap.parser import parse_revision
+    assert parse_revision(text) == expected
 
 
 # ---------------- real pages that use the other date / revision styles ----------------

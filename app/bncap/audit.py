@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from .. import models
 from ..timeutil import utcnow
 from .mapping import BNCAP_TO_MODEL
-from .parser import _ASSESSED_RE, _MONTH_ABBR, _slug_from_url
+from .parser import parse_month_year, slug_from_url
 
 OK, INFO, WARN, FAIL = "OK", "INFO", "WARN", "FAIL"
 _RANK = {OK: 0, INFO: 1, WARN: 2, FAIL: 3}
@@ -38,12 +38,6 @@ class Finding:
     severity: str
     message: str
     items: list[str] = field(default_factory=list)
-
-
-def _month_key(text: str | None) -> tuple[int, int] | None:
-    """'Aug 2026' / 'September 2024' -> (2026, 8), or None if it is not a month and year."""
-    m = _ASSESSED_RE.match((text or "").strip())
-    return (int(m.group(2)), _MONTH_ABBR.index(m.group(1)[:3].lower()) + 1) if m else None
 
 
 # ---------------------------------------------------------------- the checks
@@ -77,7 +71,7 @@ def check_revision_dates(rows, now: datetime) -> Finding:
     for r in rows:
         if not r.revision_text:
             continue
-        rev, ass = _month_key(r.revision_text), _month_key(r.assessed_on_text)
+        rev, ass = parse_month_year(r.revision_text), parse_month_year(r.assessed_on_text)
         if rev is None or ass is None:
             bad.append(f"{r.external_id}: cannot read dates (assessed {r.assessed_on_text!r}, "
                        f"revision {r.revision_text!r})")
@@ -272,7 +266,7 @@ def _expected_from_file(path: str) -> set[str]:
     for line in open(path, encoding="utf-8"):
         line = line.strip()
         if line and not line.startswith("#"):
-            slugs.add(_slug_from_url(line) or line.strip("/"))
+            slugs.add(slug_from_url(line) or line.strip("/"))
     return slugs
 
 
@@ -298,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
         if not contact:
             ap.error("--coverage needs env BNCAP_BOT_CONTACT (your email or website)")
         try:
-            expected = {_slug_from_url(u) for u in discover(HttpFetcher(contact, delay=3.0))}
+            expected = {slug_from_url(u) for u in discover(HttpFetcher(contact, delay=3.0))}
         except FetchError as e:      # the site being down is not a data problem
             note = f"site unreachable, so not compared ({e})"
 

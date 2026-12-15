@@ -7,24 +7,7 @@ from sqlalchemy import select
 from app import models
 from app.bncap.ingest import (FetchError, HttpFetcher, discover, dir_pages,
                               run_ingestion)
-from tests.conftest import FIXTURES
-
-DZ = "https://www.bncap.in/vehicle/maruti-dzire-gasoline/"
-NX = "https://www.bncap.in/vehicle/tata-nexon/"
-
-
-class FakeFetcher:
-    def __init__(self, pages): self.pages, self.calls = pages, []
-    def get(self, url):
-        self.calls.append(url)
-        if url not in self.pages:
-            raise FetchError(f"HTTP 404 for {url}")
-        return self.pages[url]
-
-
-def pages_of(fetcher, urls):
-    return [(u, (lambda u=u: fetcher.get(u))) for u in urls]
-
+from tests.helpers import DZ, FIXTURES, NX, FakeFetcher, pages_of
 
 def test_ingest_creates_rows_and_maps_models(db, html):
     f = FakeFetcher({DZ: html["dzire"], NX: html["nexon"]})

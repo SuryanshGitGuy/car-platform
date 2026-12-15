@@ -17,8 +17,7 @@ from app.bncap import ingest as ingest_module
 from app.bncap.ingest import dir_pages, run_ingestion
 from app.bncap.parser import parse_vehicle_page
 from app.timeutil import utcnow
-from tests.conftest import FIXTURES
-from tests.test_bncap_ingest import DZ, NX, FakeFetcher, pages_of
+from tests.helpers import DZ, FIXTURES, NX, FakeFetcher, pages_of
 
 ROOT = Path(__file__).resolve().parents[1]
 _cached_parse = functools.lru_cache(maxsize=None)(parse_vehicle_page)
